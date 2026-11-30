@@ -74,6 +74,35 @@ enum ApiAuthType {
   basic
 }
 
+enum IntegrationScope {
+  global
+  group
+  form
+}
+
+enum IntegrationTriggerMode {
+  realtime
+  manual_only
+  batch_daily
+  batch_on_close
+}
+
+enum IntegrationAuthType {
+  none
+  api_key
+  bearer
+  basic
+  hmac_sha256
+  custom_headers
+}
+
+enum DeliveryStatus {
+  pending
+  success
+  failed
+  retrying
+}
+
 // ==========================================
 // MODELS
 // ==========================================
@@ -106,8 +135,9 @@ model Organization {
 
   owner      User                 @relation("UserOwnedOrganizations", fields: [ownerId], references: [id], onDelete: Cascade)
   members    OrganizationMember[]
-  formGroups FormGroup[]
-  forms      Form[]
+  formGroups         FormGroup[]
+  forms              Form[]
+  integrationTargets IntegrationTarget[]
 
   @@map("organizations")
 }
@@ -135,8 +165,9 @@ model FormGroup {
   createdAt   DateTime @default(now())
 
   org      Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
-  forms    Form[]
-  vouchers Voucher[]
+  forms              Form[]
+  vouchers           Voucher[]
+  integrationTargets IntegrationTarget[]
 
   @@unique([orgId, slug])
   @@map("form_groups")
@@ -167,8 +198,10 @@ model Form {
   submissions Submission[]
   drafts      Draft[]
   vouchers    Voucher[]
-  payments    Payment[]
-  apiSecrets  ApiSecret[]
+  payments           Payment[]
+  apiSecrets         ApiSecret[]
+  integrationTargets IntegrationTarget[]
+  integrationLogs    IntegrationDeliveryLog[]
 
   @@unique([orgId, slug])
   @@index([status])
@@ -193,6 +226,7 @@ model Submission {
   voucher            Voucher?            @relation(fields: [voucherId], references: [id], onDelete: SetNull)
   voucherRedemptions VoucherRedemption[]
   payments           Payment[]
+  integrationLogs    IntegrationDeliveryLog[]
 
   @@index([formId])
   @@index([submittedAt])
@@ -302,4 +336,63 @@ model ApiSecret {
 
   @@unique([formId, fieldId])
   @@map("api_secrets")
+}
+
+model IntegrationTarget {
+  id                String                 @id @default(uuid()) @db.Uuid
+  orgId             String                 @db.Uuid
+  groupId           String?                @db.Uuid
+  formId            String?                @db.Uuid
+  scope             IntegrationScope       @default(form)
+  name              String
+  targetUrl         String
+  httpMethod        String                 @default("POST")
+  authType          IntegrationAuthType    @default(none)
+  authSecret        String?                // AES-256-GCM encrypted
+  authHeaderKey     String?                // e.g. "x-api-key"
+  customHeaders     Json?                  // Record<string, string>
+  payloadTemplate   String?                // Handlebars template for transformation
+  batchTemplate     String?                // Envelope template for batch dispatches
+  triggerMode       IntegrationTriggerMode @default(realtime)
+  batchScheduleHour Int?                   @default(0)
+  maxRetries        Int                    @default(3)
+  isActive          Boolean                @default(true)
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+
+  organization Organization             @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  group        FormGroup?               @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  form         Form?                    @relation(fields: [formId], references: [id], onDelete: Cascade)
+  deliveryLogs IntegrationDeliveryLog[]
+
+  @@index([orgId, scope])
+  @@index([groupId])
+  @@index([formId])
+  @@map("integration_targets")
+}
+
+model IntegrationDeliveryLog {
+  id             String         @id @default(uuid()) @db.Uuid
+  targetId       String         @db.Uuid
+  formId         String         @db.Uuid
+  submissionId   String?        @db.Uuid // Nullable for multi-record batch
+  triggerType    String         // realtime, manual_single, manual_batch, batch_daily, on_close
+  status         DeliveryStatus @default(pending)
+  requestPayload Json           // Transformed JSON payload
+  responseStatus Int?           // HTTP status code
+  responseBody   String?        // Snippet of response
+  errorMessage   String?
+  attempts       Int            @default(1)
+  latencyMs      Int?
+  nextRetryAt    DateTime?
+  deliveredAt    DateTime?
+  createdAt      DateTime       @default(now())
+
+  target     IntegrationTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  form       Form              @relation(fields: [formId], references: [id], onDelete: Cascade)
+  submission Submission?       @relation(fields: [submissionId], references: [id], onDelete: SetNull)
+
+  @@index([formId, status])
+  @@index([targetId, createdAt])
+  @@map("integration_delivery_logs")
 }

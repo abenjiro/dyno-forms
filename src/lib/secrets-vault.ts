@@ -83,6 +83,26 @@ export function decryptSecret(
 }
 
 /**
+ * Encrypts and packs secret into a single colon-delimited string (encrypted:iv:authTag)
+ */
+export function encryptPackedSecret(plaintext: string): string {
+  const { encryptedSecret, iv, authTag } = encryptSecret(plaintext);
+  return `${encryptedSecret}:${iv}:${authTag}`;
+}
+
+/**
+ * Unpacks and decrypts a colon-delimited secret string
+ */
+export function decryptPackedSecret(packed: string): string {
+  const parts = packed.split(':');
+  if (parts.length !== 3) {
+    throw new Error('Invalid packed encrypted secret format');
+  }
+  const [encryptedSecret, iv, authTag] = parts;
+  return decryptSecret(encryptedSecret, iv, authTag);
+}
+
+/**
  * Masks a secret string for safe display in creator dashboards
  * e.g. "sk_live_981248721498124" -> "sk_live_***98124"
  */

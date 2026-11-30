@@ -14,6 +14,7 @@ Dyno Forms is an open-architecture, high-performance form platform built with **
 - **Hybrid SSR & CSR Performance:** Published forms pre-render on the server for sub-100ms load times and SEO, while the visual builder runs at 60fps on the client.
 - **Auto-Save & "Save and Continue Later":** Local debounced IndexedDB persistence prevents lost progress on refresh; server-side draft API issues bookmarkable resume tokens.
 - **AI Document Ingestion (PDF / Image $\rightarrow$ Dyno Form):** Converts legacy paper forms, scanned documents, and PDFs into structured Dyno forms using Multimodal Vision AI (with an offline mock fallback).
+- **Enterprise Integrations & Dispatch Gateway:** Push form responses to external CRM, ERP, and message queues (Salesforce, SAP, AWS SQS, Kafka) with zero dev code changes. Supports hierarchical scoping (Global, Group, or Form), zero-code payload templating, AES-256-GCM vaulted credentials, and flexible dispatch modes (Real-Time Single, Manual, End-of-Day Batch, and Form Closure Batch).
 - **100% Dockerized:** Multi-container development with hot-reloading (`Dockerfile.dev`), standalone production runner (`Dockerfile.prod`), and an offline mock API service.
 
 ---
@@ -169,6 +170,36 @@ dyno-forms/
         ├── page.tsx          # Interactive home landing page
         └── globals.css       # Tailwind directives & DnD indicators
 ```
+
+---
+
+## Enterprise Integrations & Dispatch Gateway Architecture
+
+Dyno Forms includes an enterprise outbound integration and reporting engine allowing form data to be formatted and dispatched to external endpoints (REST APIs, webhooks, message queues like AWS SQS / Kafka) without custom developer code:
+
+### 1. Hierarchical Integration Scopes
+- **Global (Organization-Wide):** Defined at workspace level; automatically applies to all forms created across the entire organization (e.g. enterprise data lake, master CRM).
+- **Form Group (Cohort/Folder):** Defined on a `FormGroup`; automatically inherited by all forms in that group (e.g. "2025/2026 Admissions" cohort).
+- **Form-Specific:** Configured on an individual form with options to inherit, fan-out, or override group and global integrations.
+
+### 2. Zero-Code Dynamic Payload Formatting
+- Custom JSON payload definition using variable interpolation (`{{fullName}}`, `{{answers.email}}`, `{{submissionId}}`, `{{submittedAt}}`).
+- Built-in formatting pipes (`lowercase`, `uppercase`, `isoDate`, `timestamp`, `default`).
+- Batch envelope formatting for multi-record arrays (`{{#each records}}`).
+- Real-time **"Preview & Test Ping"** studio to verify transformations and remote HTTP response codes before activation.
+
+### 3. Multi-Type Vaulted Authentication & Security
+- Supports `x-api-key`, `Authorization: Bearer <token>`, `Basic Auth`, and `HMAC-SHA256` signatures (`X-Dyno-Signature`).
+- Sensitive credentials encrypted at rest with **AES-256-GCM** using `ENCRYPTION_MASTER_KEY`.
+- Strict pre-flight **SSRF validation** blocking loopback (`127.0.0.1`), private RFC1918 subnets, and cloud metadata (`169.254.169.254`).
+
+### 4. Flexible Dispatch Modes & Automation Triggers
+- **Single Real-time:** Immediate push upon form submission.
+- **Single Manual:** One-click dispatch from the Submissions Data Explorer.
+- **Batch Manual:** Multi-select bulk dispatch.
+- **End-of-Day (Scheduled):** Daily automated cron batch of un-synced responses.
+- **Form Closure:** Event-driven automated batch flush when submission quotas are reached, deadlines pass, or a form is closed.
+- **Report Generation & Push:** Automated delivery of CSV, Excel, PDF, or JSON digests.
 
 ---
 

@@ -3,6 +3,7 @@ import prisma from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 import { getFormSchema, saveFormSchema, deleteFormSchema } from '@/runtime/serverSchemaStorage';
 import { FormSchema } from '@/types/schema';
+import { dispatchFormClosureIntegrations } from '@/lib/integrationDispatcher';
 
 const isUuid = (val: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
@@ -131,7 +132,24 @@ export async function PATCH(
         data: updateData,
         include: { group: true },
       });
-      return NextResponse.json({ success: true, form: updated });
+
+      // Trigger batch_on_close integrations when a form transitions to closed
+      let closureIntegrations: any[] | undefined;
+      if (body.status === 'closed' && existing.status !== 'closed') {
+        try {
+          closureIntegrations = await dispatchFormClosureIntegrations(updated.id);
+        } catch (closureErr) {
+          console.error('[FormsAPI] Closure batch dispatch warning:', closureErr);
+        }
+      }
+
+      return NextResponse.json({
+        success: true,
+        form: updated,
+        ...(closureIntegrations && closureIntegrations.length > 0
+          ? { closureIntegrations }
+          : {}),
+      });
     }
 
     // If not in database but in schema storage

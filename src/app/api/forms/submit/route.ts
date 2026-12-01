@@ -3,7 +3,10 @@ import crypto from 'node:crypto';
 import prisma from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 import { verifyPrepaidUnlockToken } from '@/lib/payments-server';
-import { dispatchRealtimeIntegrationsForSubmission } from '@/lib/integrationDispatcher';
+import {
+  dispatchRealtimeIntegrationsForSubmission,
+  dispatchFormClosureIntegrations,
+} from '@/lib/integrationDispatcher';
 
 const isUuid = (val: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
@@ -262,12 +265,36 @@ export async function POST(request: NextRequest) {
       console.error('[FormsSubmitAPI] Real-time integration dispatch warning:', dispatchErr);
     }
 
+    // 10. Trigger Form-Closure Batch Integrations if submission quota cap was just reached
+    let closureBatchSummary: { dispatched: number; succeeded: number; failed: number } | undefined;
+    const newCount = (form.submissionCount || 0) + 1;
+    if (
+      form.submissionLimit !== null &&
+      form.submissionLimit !== undefined &&
+      newCount >= form.submissionLimit
+    ) {
+      try {
+        const closureOutcomes = await dispatchFormClosureIntegrations(form.id);
+        if (closureOutcomes.length > 0) {
+          const succeeded = closureOutcomes.filter((o) => o.status === 'success').length;
+          closureBatchSummary = {
+            dispatched: closureOutcomes.length,
+            succeeded,
+            failed: closureOutcomes.length - succeeded,
+          };
+        }
+      } catch (closureErr) {
+        console.error('[FormsSubmitAPI] Closure batch dispatch warning:', closureErr);
+      }
+    }
+
     return NextResponse.json({
       success: true,
       submissionId: submission.id,
       timestamp: submission.submittedAt.toISOString(),
       message: 'Form response successfully recorded!',
       ...(integrationSummary ? { integrations: integrationSummary } : {}),
+      ...(closureBatchSummary ? { closureIntegrations: closureBatchSummary } : {}),
     });
   } catch (err: any) {
     console.error('[FormsSubmitAPI] Submission error:', err);

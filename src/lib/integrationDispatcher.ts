@@ -11,6 +11,7 @@ import { decryptPackedSecret } from '@/lib/secrets-vault';
 import { sendIntegrationHttpRequest } from '@/lib/integrationHttp';
 import {
   transformPayload,
+  transformBatchPayload,
   SubmissionTransformContext,
 } from '@/runtime/templateEngine';
 import {
@@ -29,6 +30,7 @@ export interface DispatchOutcome {
   responseStatus: number | null;
   latencyMs: number | null;
   errorMessage: string | null;
+  recordCount?: number;
 }
 
 /**
@@ -103,6 +105,7 @@ export async function dispatchPayloadToTarget(params: {
   target: IntegrationTarget;
   formId: string;
   submissionId: string | null;
+  batchSubmissionIds?: string[];
   payload: any;
   triggerType: string;
   existingLogId?: string;
@@ -112,6 +115,7 @@ export async function dispatchPayloadToTarget(params: {
     target,
     formId,
     submissionId,
+    batchSubmissionIds,
     payload,
     triggerType,
     existingLogId,
@@ -128,6 +132,7 @@ export async function dispatchPayloadToTarget(params: {
         targetId: target.id,
         formId,
         submissionId,
+        batchSubmissionIds: batchSubmissionIds && batchSubmissionIds.length > 0 ? batchSubmissionIds : undefined,
         triggerType,
         status: 'pending',
         requestPayload: typeof payload === 'object' && payload !== null ? payload : { raw: payload },
@@ -237,6 +242,47 @@ export async function dispatchPayloadToTarget(params: {
 }
 
 /**
+ * Builds SubmissionTransformContext from a submission and its parent form (+ group/org).
+ */
+export function buildContextForSubmission(submission: any, form: any): SubmissionTransformContext {
+  return {
+    values: (submission.data as Record<string, any>) || {},
+    submission: {
+      id: submission.id,
+      formId: submission.formId,
+      formVersion: submission.formVersion,
+      submittedAt:
+        submission.submittedAt instanceof Date
+          ? submission.submittedAt.toISOString()
+          : submission.submittedAt,
+      paymentStatus: submission.paymentStatus,
+      voucherCode: submission.voucherCode,
+      ipHash: submission.ipHash,
+      userAgent: submission.userAgent,
+    },
+    form: {
+      id: form.id,
+      title: form.title,
+      slug: form.slug,
+    },
+    group: form.group
+      ? {
+          id: form.group.id,
+          name: form.group.name,
+          slug: form.group.slug,
+        }
+      : undefined,
+    org: form.org
+      ? {
+          id: form.org.id,
+          name: form.org.name,
+          slug: form.org.slug,
+        }
+      : undefined,
+  };
+}
+
+/**
  * Builds the SubmissionTransformContext for a database submission with form/group/org metadata.
  */
 export async function loadSubmissionContext(submissionId: string): Promise<{
@@ -260,40 +306,11 @@ export async function loadSubmissionContext(submissionId: string): Promise<{
     return null;
   }
 
-  const context: SubmissionTransformContext = {
-    values: (submission.data as Record<string, any>) || {},
-    submission: {
-      id: submission.id,
-      formId: submission.formId,
-      formVersion: submission.formVersion,
-      submittedAt: submission.submittedAt.toISOString(),
-      paymentStatus: submission.paymentStatus,
-      voucherCode: submission.voucherCode,
-      ipHash: submission.ipHash,
-      userAgent: submission.userAgent,
-    },
-    form: {
-      id: submission.form.id,
-      title: submission.form.title,
-      slug: submission.form.slug,
-    },
-    group: submission.form.group
-      ? {
-          id: submission.form.group.id,
-          name: submission.form.group.name,
-          slug: submission.form.group.slug,
-        }
-      : undefined,
-    org: submission.form.org
-      ? {
-          id: submission.form.org.id,
-          name: submission.form.org.name,
-          slug: submission.form.org.slug,
-        }
-      : undefined,
+  return {
+    submission,
+    form: submission.form,
+    context: buildContextForSubmission(submission, submission.form),
   };
-
-  return { submission, form: submission.form, context };
 }
 
 /**
@@ -403,4 +420,288 @@ export async function retryDeliveryLog(logId: string): Promise<DispatchOutcome> 
     existingLogId: log.id,
     attemptNumber: log.attempts + 1,
   });
+}
+
+/**
+ * Returns all submissions for a form that have NOT yet been successfully delivered
+ * (either individually or as part of a batch) to the specified IntegrationTarget.
+ */
+export async function getUnsyncedSubmissionsForTarget(formId: string, targetId: string) {
+  const successfulLogs = await prisma.integrationDeliveryLog.findMany({
+    where: {
+      formId,
+      targetId,
+      status: 'success',
+    },
+    select: {
+      submissionId: true,
+      batchSubmissionIds: true,
+    },
+  });
+
+  const syncedIds = new Set<string>();
+  for (const log of successfulLogs) {
+    if (log.submissionId) {
+      syncedIds.add(log.submissionId);
+    }
+    if (Array.isArray(log.batchSubmissionIds)) {
+      for (const sid of log.batchSubmissionIds) {
+        if (typeof sid === 'string') {
+          syncedIds.add(sid);
+        }
+      }
+    }
+  }
+
+  return prisma.submission.findMany({
+    where: {
+      formId,
+      ...(syncedIds.size > 0 ? { id: { notIn: Array.from(syncedIds) } } : {}),
+    },
+    orderBy: { submittedAt: 'asc' },
+  });
+}
+
+/**
+ * Dispatches a batch of submissions to a single target using its payloadTemplate & batchTemplate.
+ */
+export async function dispatchBatchToTarget(params: {
+  target: IntegrationTarget;
+  form: any;
+  submissions: any[];
+  triggerType: string;
+}): Promise<DispatchOutcome> {
+  const { target, form, submissions, triggerType } = params;
+
+  const records = submissions.map((sub) => {
+    const ctx = buildContextForSubmission(sub, form);
+    return {
+      submissionId: sub.id,
+      submittedAt:
+        sub.submittedAt instanceof Date
+          ? sub.submittedAt.toISOString()
+          : String(sub.submittedAt),
+      payload: transformPayload(target.payloadTemplate, ctx),
+      values: (sub.data as Record<string, any>) || {},
+    };
+  });
+
+  const batchPayload = transformBatchPayload(target.batchTemplate, {
+    batchId: `batch_${crypto.randomUUID().slice(0, 8)}`,
+    exportedAt: new Date().toISOString(),
+    recordCount: records.length,
+    form: { id: form.id, title: form.title, slug: form.slug },
+    group: form.group
+      ? { id: form.group.id, name: form.group.name, slug: form.group.slug }
+      : undefined,
+    org: form.org
+      ? { id: form.org.id, name: form.org.name, slug: form.org.slug }
+      : undefined,
+    records,
+  });
+
+  const outcome = await dispatchPayloadToTarget({
+    target,
+    formId: form.id,
+    submissionId: null,
+    batchSubmissionIds: submissions.map((s) => s.id),
+    payload: batchPayload,
+    triggerType,
+  });
+
+  return {
+    ...outcome,
+    recordCount: submissions.length,
+  };
+}
+
+/**
+ * Resolves a set of targets for a form, filtered optionally by explicit targetId or triggerModes.
+ */
+async function resolveTargetsOrSpecific(
+  form: { id: string; orgId: string; groupId: string | null },
+  targetId?: string,
+  triggerModes?: IntegrationTriggerMode[]
+): Promise<IntegrationTarget[]> {
+  if (targetId) {
+    const specific = await prisma.integrationTarget.findUnique({ where: { id: targetId } });
+    if (!specific) {
+      throw new Error(`Integration target ${targetId} not found`);
+    }
+    return [specific];
+  }
+  return resolveEffectiveTargetsForForm(form, triggerModes);
+}
+
+/**
+ * Manually dispatches a selected batch of submissions for a form.
+ */
+export async function dispatchManualBatch(params: {
+  formId: string;
+  submissionIds: string[];
+  targetId?: string;
+  triggerType?: string;
+}): Promise<DispatchOutcome[]> {
+  const { formId, submissionIds, targetId, triggerType = 'manual_batch' } = params;
+
+  if (!submissionIds || submissionIds.length === 0) {
+    return [];
+  }
+
+  const form = await prisma.form.findUnique({
+    where: { id: formId },
+    include: { group: true, org: true },
+  });
+  if (!form) {
+    throw new Error(`Form ${formId} not found`);
+  }
+
+  const submissions = await prisma.submission.findMany({
+    where: {
+      formId: form.id,
+      id: { in: submissionIds },
+    },
+    orderBy: { submittedAt: 'asc' },
+  });
+
+  if (submissions.length === 0) {
+    throw new Error('No matching submissions found for batch dispatch');
+  }
+
+  const targets = await resolveTargetsOrSpecific(form, targetId);
+  if (targets.length === 0) {
+    return [];
+  }
+
+  const results = await Promise.allSettled(
+    targets.map((target) =>
+      dispatchBatchToTarget({
+        target,
+        form,
+        submissions,
+        triggerType,
+      })
+    )
+  );
+
+  return results
+    .filter((r): r is PromiseFulfilledResult<DispatchOutcome> => r.status === 'fulfilled')
+    .map((r) => r.value);
+}
+
+/**
+ * Flushes all un-synced submissions to active `batch_on_close` targets for a form
+ * (triggered when a form is closed or reaches its submission quota cap).
+ */
+export async function dispatchFormClosureIntegrations(
+  formId: string
+): Promise<DispatchOutcome[]> {
+  const form = await prisma.form.findUnique({
+    where: { id: formId },
+    include: { group: true, org: true },
+  });
+  if (!form) return [];
+
+  const targets = await resolveEffectiveTargetsForForm(form, ['batch_on_close']);
+  if (targets.length === 0) return [];
+
+  const outcomes: DispatchOutcome[] = [];
+
+  for (const target of targets) {
+    const unsynced = await getUnsyncedSubmissionsForTarget(form.id, target.id);
+    if (unsynced.length === 0) continue;
+
+    const outcome = await dispatchBatchToTarget({
+      target,
+      form,
+      submissions: unsynced,
+      triggerType: 'on_close',
+    });
+    outcomes.push(outcome);
+  }
+
+  return outcomes;
+}
+
+/**
+ * Scheduled Daily Cron Worker:
+ * 1. Collects all active `batch_daily` targets (optionally matching UTC hour)
+ *    and dispatches un-synced submissions per form across Global, Group, and Form scopes.
+ * 2. Processes any `retrying` delivery logs whose `nextRetryAt` has elapsed.
+ */
+export async function runDailyBatchAndRetries(options?: {
+  hourUtc?: number;
+  ignoreHourFilter?: boolean;
+}): Promise<{
+  dailyBatches: DispatchOutcome[];
+  retries: DispatchOutcome[];
+}> {
+  const currentHour =
+    options?.hourUtc !== undefined ? options.hourUtc : new Date().getUTCHours();
+  const ignoreHourFilter = Boolean(options?.ignoreHourFilter);
+
+  // 1. Daily Batch Processing
+  const dailyTargets = await prisma.integrationTarget.findMany({
+    where: {
+      isActive: true,
+      triggerMode: 'batch_daily',
+      ...(ignoreHourFilter ? {} : { batchScheduleHour: currentHour }),
+    },
+  });
+
+  const dailyBatches: DispatchOutcome[] = [];
+
+  for (const target of dailyTargets) {
+    const formWhere: any = {
+      status: { not: 'soft_deleted' },
+    };
+
+    if (target.scope === 'form' && target.formId) {
+      formWhere.id = target.formId;
+    } else if (target.scope === 'group' && target.groupId) {
+      formWhere.groupId = target.groupId;
+    } else {
+      formWhere.orgId = target.orgId;
+    }
+
+    const forms = await prisma.form.findMany({
+      where: formWhere,
+      include: { group: true, org: true },
+    });
+
+    for (const form of forms) {
+      const unsynced = await getUnsyncedSubmissionsForTarget(form.id, target.id);
+      if (unsynced.length === 0) continue;
+
+      const outcome = await dispatchBatchToTarget({
+        target,
+        form,
+        submissions: unsynced,
+        triggerType: 'batch_daily',
+      });
+      dailyBatches.push(outcome);
+    }
+  }
+
+  // 2. Exponential Backoff Retry Queue
+  const dueRetries = await prisma.integrationDeliveryLog.findMany({
+    where: {
+      status: 'retrying',
+      nextRetryAt: { lte: new Date() },
+    },
+    take: 50,
+    orderBy: { nextRetryAt: 'asc' },
+  });
+
+  const retries: DispatchOutcome[] = [];
+  for (const log of dueRetries) {
+    try {
+      const outcome = await retryDeliveryLog(log.id);
+      retries.push(outcome);
+    } catch (err) {
+      console.error(`[CronWorker] Retry failed for log ${log.id}:`, err);
+    }
+  }
+
+  return { dailyBatches, retries };
 }

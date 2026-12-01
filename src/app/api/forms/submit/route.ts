@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import prisma from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 import { verifyPrepaidUnlockToken } from '@/lib/payments-server';
+import { dispatchRealtimeIntegrationsForSubmission } from '@/lib/integrationDispatcher';
 
 const isUuid = (val: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
@@ -244,11 +245,29 @@ export async function POST(request: NextRequest) {
       return createdSubmission;
     });
 
+    // 9. Trigger Real-Time Scoped Integrations (Global + Group + Form)
+    let integrationSummary: { dispatched: number; succeeded: number; failed: number } | undefined;
+    try {
+      const outcomes = await dispatchRealtimeIntegrationsForSubmission(submission.id);
+      if (outcomes.length > 0) {
+        const succeeded = outcomes.filter((o) => o.status === 'success').length;
+        integrationSummary = {
+          dispatched: outcomes.length,
+          succeeded,
+          failed: outcomes.length - succeeded,
+        };
+      }
+    } catch (dispatchErr) {
+      // Never fail a respondent's submission if an external webhook endpoint errors
+      console.error('[FormsSubmitAPI] Real-time integration dispatch warning:', dispatchErr);
+    }
+
     return NextResponse.json({
       success: true,
       submissionId: submission.id,
       timestamp: submission.submittedAt.toISOString(),
       message: 'Form response successfully recorded!',
+      ...(integrationSummary ? { integrations: integrationSummary } : {}),
     });
   } catch (err: any) {
     console.error('[FormsSubmitAPI] Submission error:', err);

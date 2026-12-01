@@ -372,11 +372,12 @@ model IntegrationTarget {
 }
 
 model IntegrationDeliveryLog {
-  id             String         @id @default(uuid()) @db.Uuid
-  targetId       String         @db.Uuid
-  formId         String         @db.Uuid
-  submissionId   String?        @db.Uuid // Nullable for multi-record batch
-  triggerType    String         // realtime, manual_single, manual_batch, batch_daily, on_close
+  id                 String         @id @default(uuid()) @db.Uuid
+  targetId           String         @db.Uuid
+  formId             String         @db.Uuid
+  submissionId       String?        @db.Uuid // Nullable for multi-record batch
+  batchSubmissionIds Json?          // Array of submission UUIDs included in batch
+  triggerType        String         // realtime, manual_single, manual_batch, batch_daily, on_close
   status         DeliveryStatus @default(pending)
   requestPayload Json           // Transformed JSON payload
   responseStatus Int?           // HTTP status code

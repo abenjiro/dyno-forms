@@ -1,20 +1,50 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   dispatchSingleSubmissionManual,
+  dispatchManualBatch,
+  dispatchFormClosureIntegrations,
   retryDeliveryLog,
 } from '@/lib/integrationDispatcher';
 
 const isUuid = (val: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
 
+function summarizeOutcomes(outcomes: any[]) {
+  const succeeded = outcomes.filter((o) => o.status === 'success').length;
+  const failed = outcomes.length - succeeded;
+  return {
+    success: outcomes.length > 0 && failed === 0,
+    dispatchedCount: outcomes.length,
+    succeededCount: succeeded,
+    failedCount: failed,
+    outcomes,
+  };
+}
+
 /**
  * POST /api/integrations/dispatch
- * Triggers manual single-submission dispatch or retries an existing delivery log.
+ * Supports:
+ * 1. Retrying a delivery log (`logId`)
+ * 2. Manual single submission dispatch (`submissionId`, optional `targetId`)
+ * 3. Manual batch dispatch (`formId`, `submissionIds[]`, optional `targetId`)
+ * 4. Manual form-closure flush (`action: "close_flush"`, `formId`)
  */
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { submissionId, targetId, logId, triggerType } = body;
+    const {
+      action,
+      formId,
+      submissionId,
+      submissionIds,
+      targetId,
+      logId,
+      triggerType,
+    } = body;
+
+    if (targetId && !isUuid(targetId)) {
+      return NextResponse.json({ error: 'Invalid targetId format' }, { status: 400 });
+    }
 
     // 1. Retry existing delivery log
     if (logId) {
@@ -28,16 +58,47 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 2. Manual single submission dispatch
-    if (!submissionId || !isUuid(submissionId)) {
-      return NextResponse.json(
-        { error: 'A valid submissionId (or logId) is required' },
-        { status: 400 }
-      );
+    // 2. Manual form-closure batch flush
+    if (action === 'close_flush') {
+      if (!formId || !isUuid(formId)) {
+        return NextResponse.json({ error: 'A valid formId is required for close_flush' }, { status: 400 });
+      }
+      const outcomes = await dispatchFormClosureIntegrations(formId);
+      return NextResponse.json(summarizeOutcomes(outcomes));
     }
 
-    if (targetId && !isUuid(targetId)) {
-      return NextResponse.json({ error: 'Invalid targetId format' }, { status: 400 });
+    // 3. Manual multi-submission batch dispatch
+    if (Array.isArray(submissionIds) && submissionIds.length > 0) {
+      if (!formId || !isUuid(formId)) {
+        return NextResponse.json(
+          { error: 'A valid formId is required for batch dispatch' },
+          { status: 400 }
+        );
+      }
+      const validIds = submissionIds.filter((id: any) => typeof id === 'string' && isUuid(id));
+      if (validIds.length === 0) {
+        return NextResponse.json(
+          { error: 'At least one valid UUID submissionId is required' },
+          { status: 400 }
+        );
+      }
+
+      const outcomes = await dispatchManualBatch({
+        formId,
+        submissionIds: validIds,
+        targetId,
+        triggerType: triggerType || 'manual_batch',
+      });
+
+      return NextResponse.json(summarizeOutcomes(outcomes));
+    }
+
+    // 4. Manual single submission dispatch
+    if (!submissionId || !isUuid(submissionId)) {
+      return NextResponse.json(
+        { error: 'A valid submissionId, submissionIds[], or logId is required' },
+        { status: 400 }
+      );
     }
 
     const outcomes = await dispatchSingleSubmissionManual({
@@ -46,16 +107,7 @@ export async function POST(request: NextRequest) {
       triggerType: triggerType || 'manual_single',
     });
 
-    const succeeded = outcomes.filter((o) => o.status === 'success').length;
-    const failed = outcomes.length - succeeded;
-
-    return NextResponse.json({
-      success: outcomes.length > 0 && failed === 0,
-      dispatchedCount: outcomes.length,
-      succeededCount: succeeded,
-      failedCount: failed,
-      outcomes,
-    });
+    return NextResponse.json(summarizeOutcomes(outcomes));
   } catch (err: any) {
     console.error('[IntegrationsDispatchAPI] POST failed:', err);
     const status = err.message?.includes('not found') ? 404 : 500;

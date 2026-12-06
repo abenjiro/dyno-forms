@@ -27,8 +27,15 @@ import {
   FileSpreadsheet,
   Globe,
   Layers,
+  Webhook,
+  Send,
+  ChevronDown,
+  Activity,
+  Loader2,
 } from 'lucide-react';
 import { AuthNav } from '@/components/auth/AuthNav';
+import { DeliveryLogsDrawer } from '@/components/integrations/DeliveryLogsDrawer';
+import type { IntegrationTargetItem } from '@/components/integrations/IntegrationsManager';
 import clsx from 'clsx';
 
 interface SubmissionItem {
@@ -54,6 +61,8 @@ interface SubmissionItem {
     batchName: string | null;
     discountType: string;
   } | null;
+  integrationStatus?: 'success' | 'retrying' | 'pending' | 'failed' | 'none';
+  integrationLogsCount?: number;
 }
 
 interface FormMeta {
@@ -95,6 +104,22 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
   const [copiedLink, setCopiedLink] = useState(false);
   const [activeTab, setActiveTab] = useState<'formatted' | 'raw'>('formatted');
 
+  // Integrations, Selection, Bulk Dispatch & Logs Drawer State
+  const [effectiveTargets, setEffectiveTargets] = useState<IntegrationTargetItem[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkTargetId, setBulkTargetId] = useState<string>('');
+  const [bulkReportFormat, setBulkReportFormat] = useState<'none' | 'csv' | 'xls' | 'json' | 'all'>('none');
+  const [dispatchingBulk, setDispatchingBulk] = useState(false);
+
+  const [pushModalSubmission, setPushModalSubmission] = useState<SubmissionItem | null>(null);
+  const [pushTargetId, setPushTargetId] = useState<string>('');
+  const [pushingSingle, setPushingSingle] = useState(false);
+
+  const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
+  const [logsFilterSubId, setLogsFilterSubId] = useState<string | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [dispatchBanner, setDispatchBanner] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Fetch Submissions from API
   const fetchSubmissions = async () => {
     setLoading(true);
@@ -132,6 +157,156 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
   useEffect(() => {
     fetchSubmissions();
   }, [id, page, statusFilter]);
+
+  useEffect(() => {
+    const loadTargets = async () => {
+      try {
+        const res = await fetch(`/api/integrations?formId=${encodeURIComponent(id)}&effective=true`);
+        if (res.ok) {
+          const data = await res.json();
+          setEffectiveTargets(data.targets || []);
+        }
+      } catch (err) {
+        console.warn('[SubmissionsPage] Failed to load integration targets:', err);
+      }
+    };
+    loadTargets();
+  }, [id]);
+
+  const toggleSelectAll = () => {
+    if (selectedIds.length === submissions.length && submissions.length > 0) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(submissions.map((s) => s.id));
+    }
+  };
+
+  const toggleSelectRow = (subId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(subId) ? prev.filter((x) => x !== subId) : [...prev, subId]
+    );
+  };
+
+  const handleBulkDispatch = async () => {
+    if (!form?.id || selectedIds.length === 0) return;
+    setDispatchingBulk(true);
+    setDispatchBanner(null);
+    try {
+      const res = await fetch('/api/integrations/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          formId: form.id,
+          submissionIds: selectedIds,
+          targetId: bulkTargetId || undefined,
+          reportFormat: bulkReportFormat,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Batch dispatch failed');
+      }
+      if (data.dispatchedCount === 0) {
+        setDispatchBanner({
+          ok: false,
+          text: 'No active integration endpoints matched. Configure an endpoint first.',
+        });
+      } else {
+        setDispatchBanner({
+          ok: data.failedCount === 0,
+          text: `Batch dispatched ${selectedIds.length} submission(s) to ${data.dispatchedCount} target(s): ${data.succeededCount} succeeded, ${data.failedCount} failed.`,
+        });
+      }
+      setSelectedIds([]);
+      fetchSubmissions();
+    } catch (err: any) {
+      setDispatchBanner({ ok: false, text: err.message || 'Bulk dispatch error' });
+    } finally {
+      setDispatchingBulk(false);
+    }
+  };
+
+  const handleSinglePush = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pushModalSubmission) return;
+    setPushingSingle(true);
+    setDispatchBanner(null);
+    try {
+      const res = await fetch('/api/integrations/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          submissionId: pushModalSubmission.id,
+          targetId: pushTargetId || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Push failed');
+      }
+      if (data.dispatchedCount === 0) {
+        setDispatchBanner({
+          ok: false,
+          text: 'No active integration endpoints found for this form.',
+        });
+      } else {
+        setDispatchBanner({
+          ok: data.failedCount === 0,
+          text: `Pushed submission ${pushModalSubmission.id.slice(0, 8)}... to ${data.dispatchedCount} endpoint(s): ${data.succeededCount} delivered, ${data.failedCount} failed.`,
+        });
+      }
+      setPushModalSubmission(null);
+      fetchSubmissions();
+    } catch (err: any) {
+      setDispatchBanner({ ok: false, text: err.message || 'Single push failed' });
+    } finally {
+      setPushingSingle(false);
+    }
+  };
+
+  const openLogsForSubmission = (subId?: string) => {
+    setLogsFilterSubId(subId || null);
+    setLogsDrawerOpen(true);
+  };
+
+  const renderIntegrationBadge = (sub: SubmissionItem) => {
+    const st = sub.integrationStatus || 'none';
+    const count = sub.integrationLogsCount || 0;
+
+    let label = 'Not Sent';
+    let style = 'bg-slate-100 text-slate-500 border-slate-200';
+    if (st === 'success') {
+      label = 'Delivered';
+      style = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    } else if (st === 'retrying') {
+      label = 'Retrying';
+      style = 'bg-amber-50 text-amber-700 border-amber-200';
+    } else if (st === 'pending') {
+      label = 'Pending';
+      style = 'bg-blue-50 text-blue-700 border-blue-200';
+    } else if (st === 'failed') {
+      label = 'Failed';
+      style = 'bg-red-50 text-red-700 border-red-200';
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          openLogsForSubmission(sub.id);
+        }}
+        title="Inspect delivery logs"
+        className={clsx(
+          'inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border transition-opacity hover:opacity-80',
+          style
+        )}
+      >
+        <span>{label}</span>
+        {count > 0 && <span className="opacity-75">({count})</span>}
+      </button>
+    );
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -223,15 +398,60 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
               <span>Pricing</span>
             </Link>
 
+            <Link
+              href={`/dashboard/forms/${encodeURIComponent(id)}/integrations`}
+              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold shadow-xs transition-colors"
+              title="Integration Webhooks & Pipelines"
+            >
+              <Webhook className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Integrations</span>
+            </Link>
+
             {form && (
-              <a
-                href={`/api/forms/${encodeURIComponent(form.id)}/submissions/export`}
-                className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-xs transition-colors"
-                title="Download CSV of all responses"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Export CSV</span>
-              </a>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-xs transition-colors"
+                  title="Export Submissions Report"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Export Report</span>
+                  <ChevronDown className="w-3 h-3 text-slate-400" />
+                </button>
+
+                {exportMenuOpen && (
+                  <div
+                    className="absolute right-0 mt-1.5 w-48 bg-white rounded-xl border border-slate-200 shadow-lg py-1 z-40"
+                    onMouseLeave={() => setExportMenuOpen(false)}
+                  >
+                    <a
+                      href={`/api/forms/${encodeURIComponent(form.id)}/submissions/export?format=csv`}
+                      onClick={() => setExportMenuOpen(false)}
+                      className="flex items-center justify-between px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <span>CSV Spreadsheet</span>
+                      <span className="text-[10px] font-mono text-slate-400">.csv</span>
+                    </a>
+                    <a
+                      href={`/api/forms/${encodeURIComponent(form.id)}/submissions/export?format=xls`}
+                      onClick={() => setExportMenuOpen(false)}
+                      className="flex items-center justify-between px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <span>Excel Workbook</span>
+                      <span className="text-[10px] font-mono text-slate-400">.xls</span>
+                    </a>
+                    <a
+                      href={`/api/forms/${encodeURIComponent(form.id)}/submissions/export?format=json`}
+                      onClick={() => setExportMenuOpen(false)}
+                      className="flex items-center justify-between px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <span>JSON Summary Digest</span>
+                      <span className="text-[10px] font-mono text-slate-400">.json</span>
+                    </a>
+                  </div>
+                )}
+              </div>
             )}
 
             <Link
@@ -352,6 +572,34 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
           </div>
         </div>
 
+        {/* Dispatch Outcome Banner */}
+        {dispatchBanner && (
+          <div
+            className={clsx(
+              'p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between',
+              dispatchBanner.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-red-50 border-red-200 text-red-700'
+            )}
+          >
+            <div className="flex items-center space-x-2">
+              {dispatchBanner.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+              )}
+              <span>{dispatchBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDispatchBanner(null)}
+              className="opacity-70 hover:opacity-100"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Filters and Search Bar */}
         <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
           <form onSubmit={handleSearchSubmit} className="relative flex-1 w-full">
@@ -385,6 +633,16 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
             </div>
 
             <button
+              type="button"
+              onClick={() => openLogsForSubmission()}
+              className="inline-flex items-center space-x-1.5 px-3 py-1.5 border border-slate-200 rounded-xl text-slate-700 hover:text-slate-900 hover:bg-slate-50 text-xs font-semibold transition-colors"
+              title="Inspect Integration Delivery Logs"
+            >
+              <Activity className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Delivery Logs</span>
+            </button>
+
+            <button
               onClick={() => fetchSubmissions()}
               disabled={loading}
               className="p-2 border border-slate-200 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors"
@@ -394,6 +652,73 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
             </button>
           </div>
         </div>
+
+        {/* Bulk Dispatch Selection Toolbar */}
+        {selectedIds.length > 0 && (
+          <div className="bg-indigo-950 text-white px-4 py-3 rounded-2xl shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center space-x-3">
+              <span className="px-2.5 py-1 rounded-lg bg-indigo-800 text-xs font-bold">
+                {selectedIds.length} selected
+              </span>
+              <span className="text-xs text-indigo-200">
+                Dispatch selected responses as a structured batch with optional report attachment.
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="text-[11px] font-semibold text-indigo-300 hover:text-white underline"
+              >
+                Clear
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={bulkTargetId}
+                onChange={(e) => setBulkTargetId(e.target.value)}
+                className="px-3 py-1.5 rounded-xl bg-indigo-900 border border-indigo-700 text-xs font-semibold text-white focus:outline-none"
+              >
+                <option value="">All Effective Targets ({effectiveTargets.length})</option>
+                {effectiveTargets.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    [{t.scope.toUpperCase()}] {t.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={bulkReportFormat}
+                onChange={(e) => setBulkReportFormat(e.target.value as any)}
+                className="px-3 py-1.5 rounded-xl bg-indigo-900 border border-indigo-700 text-xs font-semibold text-white focus:outline-none"
+              >
+                <option value="none">JSON Payload Only</option>
+                <option value="csv">Attach CSV Report</option>
+                <option value="xls">Attach Excel (.xls)</option>
+                <option value="json">Attach JSON Digest</option>
+                <option value="all">Attach All Reports</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={handleBulkDispatch}
+                disabled={dispatchingBulk}
+                className="inline-flex items-center space-x-1.5 px-4 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold shadow-xs disabled:opacity-60 transition-colors"
+              >
+                {dispatchingBulk ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Dispatching...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Bulk Dispatch</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Submissions Table / View */}
         {loading ? (
@@ -454,6 +779,15 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
               <table className="w-full text-left text-xs text-slate-700">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
                   <tr>
+                    <th className="py-3 px-4 w-10" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={submissions.length > 0 && selectedIds.length === submissions.length}
+                        onChange={toggleSelectAll}
+                        aria-label="Select all submissions on page"
+                        className="rounded border-slate-300 text-blue-600 cursor-pointer"
+                      />
+                    </th>
                     <th className="py-3 px-4">Ref ID</th>
                     <th className="py-3 px-4">Submitted At</th>
                     {sampleDataKeys.map((key) => (
@@ -462,6 +796,7 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
                       </th>
                     ))}
                     <th className="py-3 px-4">Status / Voucher</th>
+                    <th className="py-3 px-4">Integration</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -470,8 +805,20 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
                     <tr
                       key={sub.id}
                       onClick={() => setSelectedSubmission(sub)}
-                      className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                      className={clsx(
+                        'hover:bg-slate-50/80 cursor-pointer transition-colors',
+                        selectedIds.includes(sub.id) && 'bg-indigo-50/40'
+                      )}
                     >
+                      <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(sub.id)}
+                          onChange={() => toggleSelectRow(sub.id)}
+                          aria-label={`Select submission ${sub.id}`}
+                          className="rounded border-slate-300 text-blue-600 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3 px-4 font-mono font-bold text-blue-600">
                         {sub.id.substring(0, 8)}...
                       </td>
@@ -514,8 +861,33 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
                           )}
                         </div>
                       </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {renderIntegrationBadge(sub)}
+                      </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPushTargetId('');
+                              setPushModalSubmission(sub);
+                            }}
+                            className="inline-flex items-center space-x-1 px-2 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors"
+                            title="Push to Endpoint"
+                          >
+                            <Send className="w-3 h-3" />
+                            <span>Push</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openLogsForSubmission(sub.id)}
+                            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                            title="Inspect Delivery Logs"
+                          >
+                            <Webhook className="w-4 h-4" />
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => setSelectedSubmission(sub)}
@@ -761,26 +1133,149 @@ export default function SubmissionsPage({ params }: { params: Promise<{ id: stri
 
             {/* Modal Footer */}
             <div className="px-6 py-4 border-t border-slate-200 bg-slate-50/50 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => handleDeleteSubmission(selectedSubmission.id)}
-                className="inline-flex items-center space-x-1.5 text-red-600 hover:text-red-700 text-xs font-semibold transition-colors"
-              >
-                <Trash2 className="w-4 h-4" />
-                <span>Delete Submission</span>
-              </button>
+              <div className="flex items-center space-x-3">
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSubmission(selectedSubmission.id)}
+                  className="inline-flex items-center space-x-1.5 text-red-600 hover:text-red-700 text-xs font-semibold transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Delete Submission</span>
+                </button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setSelectedSubmission(null)}
-                className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors"
-              >
-                Close
-              </button>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={() => openLogsForSubmission(selectedSubmission.id)}
+                  className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                >
+                  <Webhook className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Delivery Logs</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPushTargetId('');
+                    setPushModalSubmission(selectedSubmission);
+                  }}
+                  className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Push to Endpoint</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubmission(null)}
+                  className="px-4 py-2 bg-slate-900 text-white rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
+
+      {/* Single Submission Push to Endpoint Modal */}
+      {pushModalSubmission && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <Send className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">Push Submission to Endpoint</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPushModalSubmission(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSinglePush} className="p-5 space-y-4">
+              <div className="text-xs text-slate-600">
+                Dispatch submission{' '}
+                <span className="font-mono font-bold text-slate-900">
+                  {pushModalSubmission.id.slice(0, 8)}...
+                </span>{' '}
+                using your configured payload transformation template and vaulted credentials.
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Destination Endpoint
+                </label>
+                {effectiveTargets.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                    No active endpoints configured for this form.{' '}
+                    <Link
+                      href={`/dashboard/forms/${encodeURIComponent(id)}/integrations`}
+                      className="font-bold underline"
+                    >
+                      Configure Integrations
+                    </Link>
+                  </div>
+                ) : (
+                  <select
+                    value={pushTargetId}
+                    onChange={(e) => setPushTargetId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-900 bg-white"
+                  >
+                    <option value="">All Effective Targets ({effectiveTargets.length})</option>
+                    {effectiveTargets.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        [{t.scope.toUpperCase()}] {t.name} ({t.httpMethod})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end space-x-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPushModalSubmission(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pushingSingle || effectiveTargets.length === 0}
+                  className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {pushingSingle ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Pushing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Push Now</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delivery Logs Inspection Drawer */}
+      <DeliveryLogsDrawer
+        isOpen={logsDrawerOpen}
+        onClose={() => setLogsDrawerOpen(false)}
+        formId={form?.id || id}
+        submissionId={logsFilterSubId}
+        onClearSubmissionFilter={() => setLogsFilterSubId(null)}
+        onAfterRetry={() => fetchSubmissions()}
+      />
     </div>
   );
 }

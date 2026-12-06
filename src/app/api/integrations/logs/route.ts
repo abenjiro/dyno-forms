@@ -12,6 +12,7 @@ const isUuid = (val: string) =>
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
+    const orgId = searchParams.get('orgId');
     const formId = searchParams.get('formId');
     const targetId = searchParams.get('targetId');
     const submissionId = searchParams.get('submissionId');
@@ -22,6 +23,10 @@ export async function GET(request: NextRequest) {
     const skip = (page - 1) * limit;
 
     const where: any = {};
+
+    if (orgId && isUuid(orgId)) {
+      where.target = { orgId };
+    }
 
     if (formId) {
       if (isUuid(formId)) {
@@ -43,7 +48,10 @@ export async function GET(request: NextRequest) {
     }
 
     if (submissionId && isUuid(submissionId)) {
-      where.submissionId = submissionId;
+      where.OR = [
+        { submissionId },
+        { batchSubmissionIds: { array_contains: [submissionId] } },
+      ];
     }
 
     if (status && ['pending', 'success', 'failed', 'retrying'].includes(status)) {

@@ -38,7 +38,7 @@ export interface FormBuilderState {
   } | null;
 
   // Studio UI View State
-  previewMode: 'edit' | 'preview';
+  previewMode: 'edit' | 'preview' | 'integrations';
   deviceView: 'desktop' | 'tablet' | 'mobile';
   paletteSearchTerm: string;
   selectedPaletteCategory: string;
@@ -52,7 +52,7 @@ export interface FormBuilderState {
   setHoveredNode: (id: string | null) => void;
   setDraggedItem: (item: DragItemData | null) => void;
   setDropIndicator: (indicator: { targetId: string; position: DropZonePosition } | null) => void;
-  setPreviewMode: (mode: 'edit' | 'preview') => void;
+  setPreviewMode: (mode: 'edit' | 'preview' | 'integrations') => void;
   setDeviceView: (view: 'desktop' | 'tablet' | 'mobile') => void;
   setPaletteSearch: (term: string) => void;
   setPaletteCategory: (category: string) => void;

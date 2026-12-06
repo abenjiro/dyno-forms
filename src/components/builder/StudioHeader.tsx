@@ -19,6 +19,7 @@ import {
   Sparkles,
   LayoutDashboard,
   Ticket,
+  Webhook,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -241,6 +242,19 @@ export function StudioHeader() {
             >
               <Eye className="w-3.5 h-3.5" />
               <span>Live Test</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPreviewMode('integrations')}
+              className={clsx(
+                'flex items-center space-x-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-all',
+                previewMode === 'integrations'
+                  ? 'bg-white text-blue-600 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              )}
+            >
+              <Webhook className="w-3.5 h-3.5" />
+              <span>Integrations</span>
             </button>
           </div>
         </div>

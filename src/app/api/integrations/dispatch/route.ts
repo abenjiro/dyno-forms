@@ -5,6 +5,7 @@ import {
   dispatchFormClosureIntegrations,
   retryDeliveryLog,
 } from '@/lib/integrationDispatcher';
+import { normalizeReportFormat } from '@/lib/reportGenerator';
 
 const isUuid = (val: string) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val);
@@ -40,6 +41,7 @@ export async function POST(request: NextRequest) {
       targetId,
       logId,
       triggerType,
+      reportFormat,
     } = body;
 
     if (targetId && !isUuid(targetId)) {
@@ -88,6 +90,7 @@ export async function POST(request: NextRequest) {
         submissionIds: validIds,
         targetId,
         triggerType: triggerType || 'manual_batch',
+        reportFormat: reportFormat ? normalizeReportFormat(reportFormat) : undefined,
       });
 
       return NextResponse.json(summarizeOutcomes(outcomes));

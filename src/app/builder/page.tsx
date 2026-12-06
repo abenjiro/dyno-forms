@@ -1,8 +1,6 @@
 import React from 'react';
 import { StudioHeader } from '@/components/builder/StudioHeader';
-import { ComponentPalette } from '@/components/builder/ComponentPalette';
-import { BuilderCanvas } from '@/components/builder/BuilderCanvas';
-import { PropertyInspector } from '@/components/builder/PropertyInspector';
+import { BuilderWorkspace } from '@/components/builder/BuilderWorkspace';
 
 export const metadata = {
   title: 'Visual Form Builder Studio — Dyno Forms',
@@ -16,16 +14,7 @@ export default function BuilderPage() {
       <StudioHeader />
 
       {/* Main Studio Workspace */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left: Palette Library */}
-        <ComponentPalette />
-
-        {/* Center: Interactive Drag-and-Drop Canvas / Live Preview */}
-        <BuilderCanvas />
-
-        {/* Right: Property & API Inspector */}
-        <PropertyInspector />
-      </div>
+      <BuilderWorkspace />
     </div>
   );
 }

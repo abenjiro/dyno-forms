@@ -98,14 +98,69 @@ export async function GET(
       });
     }
 
+    // 5. Compute per-submission integration delivery status (including batch logs)
+    const deliveryLogs = await prisma.integrationDeliveryLog.findMany({
+      where: { formId: form.id },
+      select: {
+        submissionId: true,
+        batchSubmissionIds: true,
+        status: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const statusBySubId = new Map<string, { status: string; count: number }>();
+    const rank: Record<string, number> = {
+      success: 4,
+      retrying: 3,
+      pending: 2,
+      failed: 1,
+    };
+
+    const recordSubStatus = (sid: string, logStatus: string) => {
+      const existing = statusBySubId.get(sid);
+      if (!existing) {
+        statusBySubId.set(sid, { status: logStatus, count: 1 });
+      } else {
+        existing.count += 1;
+        if ((rank[logStatus] || 0) > (rank[existing.status] || 0)) {
+          existing.status = logStatus;
+        }
+      }
+    };
+
+    for (const log of deliveryLogs) {
+      if (log.submissionId) {
+        recordSubStatus(log.submissionId, log.status);
+      }
+      if (Array.isArray(log.batchSubmissionIds)) {
+        for (const sid of log.batchSubmissionIds) {
+          if (typeof sid === 'string') {
+            recordSubStatus(sid, log.status);
+          }
+        }
+      }
+    }
+
+    const enrichedSubmissions = submissions.map((sub) => {
+      const integ = statusBySubId.get(sub.id);
+      return {
+        ...sub,
+        integrationStatus: integ ? integ.status : 'none',
+        integrationLogsCount: integ ? integ.count : 0,
+      };
+    });
+
     return NextResponse.json({
-      submissions,
+      submissions: enrichedSubmissions,
       total,
       page,
       limit,
       totalPages: Math.ceil(total / limit),
       form: {
         id: form.id,
+        orgId: form.orgId,
+        groupId: form.groupId,
         title: form.title,
         slug: form.slug,
         status: form.status,

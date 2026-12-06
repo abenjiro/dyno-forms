@@ -28,6 +28,7 @@ import {
   ArrowRight,
   Loader2,
   Folder,
+  Webhook,
 } from 'lucide-react';
 import { AuthNav } from '@/components/auth/AuthNav';
 import clsx from 'clsx';
@@ -264,6 +265,15 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex items-center space-x-3">
+            <Link
+              href="/dashboard/integrations"
+              className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition-colors"
+              title="Organization Global & Group Integrations"
+            >
+              <Webhook className="w-3.5 h-3.5" />
+              <span>Integrations</span>
+            </Link>
+
             <Link
               href="/builder"
               className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
@@ -635,6 +645,15 @@ export default function DashboardPage() {
                     </Link>
 
                     <Link
+                      href={`/dashboard/forms/${form.id}/integrations`}
+                      className="inline-flex items-center space-x-1 text-slate-600 hover:text-indigo-600 text-xs font-semibold"
+                      title="Form Integrations & Webhooks"
+                    >
+                      <Webhook className="w-3 h-3" />
+                      <span>Hooks</span>
+                    </Link>
+
+                    <Link
                       href={`/f/${form.id}`}
                       target="_blank"
                       className="inline-flex items-center space-x-1 text-slate-600 hover:text-slate-900 text-xs font-semibold"
@@ -751,6 +770,14 @@ export default function DashboardPage() {
                           title="Monetization & Pricing"
                         >
                           <DollarSign className="w-3.5 h-3.5" />
+                        </Link>
+
+                        <Link
+                          href={`/dashboard/forms/${form.id}/integrations`}
+                          className="p-1 rounded text-indigo-600 hover:text-indigo-800"
+                          title="Form Integrations & Webhooks"
+                        >
+                          <Webhook className="w-3.5 h-3.5" />
                         </Link>
 
                         <Link

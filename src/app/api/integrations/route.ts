@@ -35,6 +35,7 @@ export async function GET(request: NextRequest) {
     const formIdParam = searchParams.get('formId');
     const scopeParam = searchParams.get('scope') as IntegrationScope | null;
     const effective = searchParams.get('effective') === 'true';
+    const includeInactive = searchParams.get('includeInactive') === 'true';
 
     // 1. Effective resolution mode for a specific form
     if (effective && formIdParam) {
@@ -53,16 +54,17 @@ export async function GET(request: NextRequest) {
       }
 
       // Query Global + Group + Form-specific integrations
+      const activeFilter = includeInactive ? {} : { isActive: true };
       const orConditions: any[] = [
-        { orgId: form.orgId, scope: 'global' as IntegrationScope, isActive: true },
-        { formId: form.id, scope: 'form' as IntegrationScope, isActive: true },
+        { orgId: form.orgId, scope: 'global' as IntegrationScope, ...activeFilter },
+        { formId: form.id, scope: 'form' as IntegrationScope, ...activeFilter },
       ];
 
       if (form.groupId) {
         orConditions.push({
           groupId: form.groupId,
           scope: 'group' as IntegrationScope,
-          isActive: true,
+          ...activeFilter,
         });
       }
 

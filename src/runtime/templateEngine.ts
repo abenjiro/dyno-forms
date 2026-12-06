@@ -38,6 +38,15 @@ export interface SubmissionTransformContext {
   [key: string]: any;
 }
 
+export interface BatchReportAttachment {
+  format: 'csv' | 'xls' | 'json';
+  filename: string;
+  mimeType: string;
+  content: string;
+  base64: string;
+  sizeBytes: number;
+}
+
 export interface BatchTransformContext {
   batchId: string;
   exportedAt: string;
@@ -51,6 +60,7 @@ export interface BatchTransformContext {
     payload: any;
     values: Record<string, any>;
   }>;
+  reportAttachments?: BatchReportAttachment[];
 }
 
 /**
@@ -300,7 +310,7 @@ export function transformBatchPayload(
   batchTemplate: string | null | undefined,
   batchContext: BatchTransformContext
 ): any {
-  const { batchId, exportedAt, recordCount, records, form, group, org } = batchContext;
+  const { batchId, exportedAt, recordCount, records, form, group, org, reportAttachments } = batchContext;
 
   // Default envelope if no batchTemplate specified
   if (!batchTemplate || !batchTemplate.trim()) {
@@ -310,6 +320,25 @@ export function transformBatchPayload(
       recordCount,
       formId: form?.id || null,
       records: records.map((r) => r.payload),
+      ...(reportAttachments && reportAttachments.length > 0
+        ? {
+            attachments: reportAttachments.map((att) => ({
+              format: att.format,
+              filename: att.filename,
+              mimeType: att.mimeType,
+              sizeBytes: att.sizeBytes,
+              encoding: 'base64',
+              contentBase64: att.base64,
+              ...(att.format === 'json' && (() => {
+                try {
+                  return { digest: JSON.parse(att.content) };
+                } catch {
+                  return {};
+                }
+              })()),
+            })),
+          }
+        : {}),
     };
   }
 
@@ -330,7 +359,6 @@ export function transformBatchPayload(
 
         // Replace `{{this.field}}` or direct variables
         blockStr = blockStr.replace(/\{\{\s*([^}]+)\s*\}\}/g, (_m, expr) => {
-          let itemContext = recordItem;
           const trimmed = expr.trim();
 
           if (trimmed.startsWith('this.')) {
@@ -364,6 +392,9 @@ export function transformBatchPayload(
   // 2. Replace top-level batch envelope variables
   rendered = rendered.replace(/\{\{\s*([^}]+)\s*\}\}/g, (_match, expr) => {
     const trimmed = expr.trim();
+    const findAtt = (fmt: 'csv' | 'xls' | 'json') =>
+      reportAttachments?.find((a) => a.format === fmt);
+
     switch (trimmed) {
       case 'batchId':
         return batchId;
@@ -382,6 +413,23 @@ export function transformBatchPayload(
         return group?.name || '';
       case 'orgName':
         return org?.name || '';
+      case 'reportCsv':
+        return findAtt('csv')?.base64 || '';
+      case 'reportXls':
+        return findAtt('xls')?.base64 || '';
+      case 'reportJson':
+        return findAtt('json')?.content || '';
+      case 'reportAttachments':
+        return JSON.stringify(
+          (reportAttachments || []).map((att) => ({
+            format: att.format,
+            filename: att.filename,
+            mimeType: att.mimeType,
+            sizeBytes: att.sizeBytes,
+            encoding: 'base64',
+            contentBase64: att.base64,
+          }))
+        );
       default:
         const val = resolvePath(batchContext, trimmed);
         return val !== undefined ? String(val) : '';

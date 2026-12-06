@@ -15,6 +15,11 @@ import {
   SubmissionTransformContext,
 } from '@/runtime/templateEngine';
 import {
+  BatchReportOption,
+  generateBatchReportAttachments,
+  normalizeReportFormat,
+} from '@/lib/reportGenerator';
+import {
   DeliveryStatus,
   IntegrationScope,
   IntegrationTarget,
@@ -165,6 +170,16 @@ export async function dispatchPayloadToTarget(params: {
     };
   }
 
+  // Strip internal configuration keys from outbound HTTP headers
+  let outboundHeaders: Record<string, string> | null = null;
+  if (target.customHeaders && typeof target.customHeaders === 'object') {
+    outboundHeaders = Object.fromEntries(
+      Object.entries(target.customHeaders as Record<string, string>).filter(
+        ([k]) => k.toLowerCase() !== 'x-dyno-report-format'
+      )
+    );
+  }
+
   // Execute SSRF-guarded HTTP request
   const httpResult = await sendIntegrationHttpRequest({
     targetUrl: target.targetUrl,
@@ -172,7 +187,7 @@ export async function dispatchPayloadToTarget(params: {
     authType: target.authType,
     authSecret: secret,
     authHeaderKey: target.authHeaderKey,
-    customHeaders: target.customHeaders as Record<string, string> | null,
+    customHeaders: outboundHeaders,
     payload,
   });
 
@@ -458,6 +473,11 @@ export async function getUnsyncedSubmissionsForTarget(formId: string, targetId: 
       formId,
       ...(syncedIds.size > 0 ? { id: { notIn: Array.from(syncedIds) } } : {}),
     },
+    include: {
+      submitter: {
+        select: { email: true, fullName: true },
+      },
+    },
     orderBy: { submittedAt: 'asc' },
   });
 }
@@ -470,8 +490,9 @@ export async function dispatchBatchToTarget(params: {
   form: any;
   submissions: any[];
   triggerType: string;
+  reportFormat?: BatchReportOption;
 }): Promise<DispatchOutcome> {
-  const { target, form, submissions, triggerType } = params;
+  const { target, form, submissions, triggerType, reportFormat } = params;
 
   const records = submissions.map((sub) => {
     const ctx = buildContextForSubmission(sub, form);
@@ -486,8 +507,33 @@ export async function dispatchBatchToTarget(params: {
     };
   });
 
-  const batchPayload = transformBatchPayload(target.batchTemplate, {
-    batchId: `batch_${crypto.randomUUID().slice(0, 8)}`,
+  const batchId = `batch_${crypto.randomUUID().slice(0, 8)}`;
+  const targetHeaderFormat =
+    target.customHeaders && typeof target.customHeaders === 'object'
+      ? (target.customHeaders as Record<string, string>)['X-Dyno-Report-Format'] ||
+        (target.customHeaders as Record<string, string>)['x-dyno-report-format']
+      : undefined;
+
+  const resolvedReportFormat = normalizeReportFormat(reportFormat || targetHeaderFormat);
+  const reportAttachments =
+    resolvedReportFormat !== 'none'
+      ? generateBatchReportAttachments({
+          form: {
+            id: form.id,
+            title: form.title,
+            slug: form.slug,
+            status: form.status,
+            currentVersion: form.currentVersion,
+            schema: form.schema,
+          },
+          submissions,
+          reportFormat: resolvedReportFormat,
+          batchId,
+        })
+      : [];
+
+  let batchPayload = transformBatchPayload(target.batchTemplate, {
+    batchId,
     exportedAt: new Date().toISOString(),
     recordCount: records.length,
     form: { id: form.id, title: form.title, slug: form.slug },
@@ -498,7 +544,33 @@ export async function dispatchBatchToTarget(params: {
       ? { id: form.org.id, name: form.org.name, slug: form.org.slug }
       : undefined,
     records,
+    reportAttachments,
   });
+
+  // If a custom batchTemplate was used without explicit {{report...}} tokens,
+  // attach structured report artifacts onto the payload object when reportFormat is enabled.
+  if (
+    target.batchTemplate &&
+    reportAttachments.length > 0 &&
+    !target.batchTemplate.includes('{{report') &&
+    typeof batchPayload === 'object' &&
+    batchPayload !== null &&
+    !Array.isArray(batchPayload) &&
+    batchPayload.attachments === undefined
+  ) {
+    batchPayload = {
+      ...batchPayload,
+      attachments: reportAttachments.map((att) => ({
+        format: att.format,
+        filename: att.filename,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+        encoding: 'base64',
+        contentBase64: att.base64,
+        ...(att.format === 'json' && att.digest ? { digest: att.digest } : {}),
+      })),
+    };
+  }
 
   const outcome = await dispatchPayloadToTarget({
     target,
@@ -541,8 +613,9 @@ export async function dispatchManualBatch(params: {
   submissionIds: string[];
   targetId?: string;
   triggerType?: string;
+  reportFormat?: BatchReportOption;
 }): Promise<DispatchOutcome[]> {
-  const { formId, submissionIds, targetId, triggerType = 'manual_batch' } = params;
+  const { formId, submissionIds, targetId, triggerType = 'manual_batch', reportFormat } = params;
 
   if (!submissionIds || submissionIds.length === 0) {
     return [];
@@ -560,6 +633,11 @@ export async function dispatchManualBatch(params: {
     where: {
       formId: form.id,
       id: { in: submissionIds },
+    },
+    include: {
+      submitter: {
+        select: { email: true, fullName: true },
+      },
     },
     orderBy: { submittedAt: 'asc' },
   });
@@ -580,6 +658,7 @@ export async function dispatchManualBatch(params: {
         form,
         submissions,
         triggerType,
+        reportFormat,
       })
     )
   );
